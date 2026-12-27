@@ -1,0 +1,345 @@
+
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
+
+const String serverUrl = 'https://YOUR-SERVER-URL';
+
+void main() {
+  runApp(const AIStudio());
+}
+
+class AIStudio extends StatelessWidget {
+  const AIStudio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'AI STUDIO',
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: const Color(0xFF101522),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF8B5CF6),
+          secondary: Color(0xFF38BDF8),
+        ),
+      ),
+      home: const HomePage(),
+    );
+  }
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  final controller = TextEditingController();
+  final picker = ImagePicker();
+
+  final List<Map<String, String>> messages = [];
+  XFile? selectedImage;
+
+  bool loading = false;
+  int tab = 0;
+
+  Future<void> sendMessage() async {
+    final message = controller.text.trim();
+    if (message.isEmpty || loading) return;
+
+    setState(() {
+      messages.add({'role': 'user', 'text': message});
+      loading = true;
+    });
+
+    controller.clear();
+
+    try {
+      final response = await http.post(
+        Uri.parse('$serverUrl/chat'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'message': message}),
+      );
+
+      if (response.statusCode != 200) {
+        throw Exception('Server error');
+      }
+
+      final data = jsonDecode(response.body);
+
+      setState(() {
+        messages.add({
+          'role': 'ai',
+          'text': data['reply']?.toString() ?? 'لا توجد إجابة',
+        });
+      });
+    } catch (_) {
+      setState(() {
+        messages.add({
+          'role': 'ai',
+          'text': 'تعذر الاتصال بالخادم. تحقق من إعدادات السيرفر.',
+        });
+      });
+    } finally {
+      setState(() => loading = false);
+    }
+  }
+
+  Future<void> chooseImage() async {
+    final image = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 90,
+    );
+
+    if (image != null) {
+      setState(() => selectedImage = image);
+    }
+  }
+
+  Future<void> editImage() async {
+    if (selectedImage == null || loading) return;
+
+    setState(() => loading = true);
+
+    try {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$serverUrl/edit-image'),
+      );
+
+      request.fields['prompt'] =
+          controller.text.trim().isEmpty
+              ? 'Improve image quality and colors'
+              : controller.text.trim();
+
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'image',
+          selectedImage!.path,
+        ),
+      );
+
+      final response = await request.send();
+
+      if (response.statusCode != 200) {
+        throw Exception('Image editing failed');
+      }
+
+      final bytes = await response.stream.toBytes();
+
+      if (!mounted) return;
+
+      showDialog(
+        context: context,
+        builder: (_) => AlertDialog(
+          backgroundColor: const Color(0xFF202A40),
+          title: const Text('تم تعديل الصورة'),
+          content: Image.memory(bytes),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إغلاق'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر تعديل الصورة')),
+      );
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text(
+            'AI STUDIO',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          centerTitle: true,
+          backgroundColor: const Color(0xFF171F32),
+        ),
+        body: Column(
+          children: [
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: tabButton('المساعد الذكي', 0),
+                ),
+                Expanded(
+                  child: tabButton('محرر الصور', 1),
+                ),
+              ],
+            ),
+            Expanded(
+              child: tab == 0 ? chatView() : imageView(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget tabButton(String title, int index) {
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: ElevatedButton(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: tab == index
+              ? const Color(0xFF7C3AED)
+              : const Color(0xFF263249),
+        ),
+        onPressed: () => setState(() => tab = index),
+        child: Text(title),
+      ),
+    );
+  }
+
+  Widget chatView() {
+    return Column(
+      children: [
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.all(14),
+            itemCount: messages.length,
+            itemBuilder: (context, index) {
+              final item = messages[index];
+              final isUser = item['role'] == 'user';
+
+              return Align(
+                alignment: isUser
+                    ? Alignment.centerLeft
+                    : Alignment.centerRight,
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 6),
+                  padding: const EdgeInsets.all(13),
+                  constraints: const BoxConstraints(maxWidth: 300),
+                  decoration: BoxDecoration(
+                    color: isUser
+                        ? const Color(0xFF34445F)
+                        : const Color(0xFF6D42B5),
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  child: Text(item['text'] ?? ''),
+                ),
+              );
+            },
+          ),
+        ),
+        if (loading) const LinearProgressIndicator(),
+        inputBar(sendMessage, 'اكتب رسالتك...'),
+      ],
+    );
+  }
+
+  Widget imageView() {
+    return ListView(
+      padding: const EdgeInsets.all(18),
+      children: [
+        const Text(
+          'استوديو تعديل الصور',
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 18),
+        GestureDetector(
+          onTap: chooseImage,
+          child: Container(
+            height: 260,
+            decoration: BoxDecoration(
+              color: const Color(0xFF202A40),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white24),
+            ),
+            child: selectedImage == null
+                ? const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.add_photo_alternate,
+                            size: 55, color: Colors.purpleAccent),
+                        SizedBox(height: 10),
+                        Text('اضغط لاختيار صورة'),
+                      ],
+                    ),
+                  )
+                : ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Image.network(
+                      selectedImage!.path,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) =>
+                          const Center(child: Text('تم اختيار الصورة')),
+                    ),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        TextField(
+          controller: controller,
+          maxLines: 3,
+          decoration: InputDecoration(
+            hintText: 'اكتب وصف التعديل المطلوب...',
+            filled: true,
+            fillColor: const Color(0xFF202A40),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+        const SizedBox(height: 15),
+        ElevatedButton.icon(
+          onPressed: loading ? null : chooseImage,
+          icon: const Icon(Icons.photo_library),
+          label: const Text('اختيار صورة'),
+        ),
+        ElevatedButton.icon(
+          onPressed: loading ? null : editImage,
+          icon: const Icon(Icons.auto_awesome),
+          label: Text(loading ? 'جارٍ التعديل...' : 'ابدأ التعديل'),
+        ),
+      ],
+    );
+  }
+
+  Widget inputBar(VoidCallback action, String hint) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: controller,
+                decoration: InputDecoration(
+                  hintText: hint,
+                  filled: true,
+                  fillColor: const Color(0xFF202A40),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: loading ? null : action,
+              icon: const Icon(Icons.send),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
